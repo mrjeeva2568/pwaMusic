@@ -1,5 +1,20 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <rect width="512" height="512" rx="116" fill="#090d12"/>
-  <circle cx="256" cy="256" r="166" fill="#a5f3fc"/>
-  <path d="M278 112v203a76 76 0 1 1-38-66V160l160-34v159a76 76 0 1 1-38-66V92z" fill="#090d12"/>
+  <defs>
+    <linearGradient id="vybeonGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ff8a00"/>
+      <stop offset="50%" stop-color="#ff2e93"/>
+      <stop offset="100%" stop-color="#7c3aed"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="#090910"/>
+  <circle cx="256" cy="256" r="168" fill="none" stroke="url(#vybeonGrad)" stroke-width="10" opacity="0.85"/>
+  <circle cx="256" cy="88" r="12" fill="#ff2e93"/>
+  <circle cx="256" cy="424" r="12" fill="#7c3aed"/>
+  <circle cx="88" cy="256" r="12" fill="#ff8a00"/>
+  <circle cx="424" cy="256" r="12" fill="#a855f7"/>
+  <rect x="210" y="164" width="14" height="92" rx="7" fill="url(#vybeonGrad)"/>
+  <rect x="235" y="136" width="14" height="132" rx="7" fill="url(#vybeonGrad)"/>
+  <rect x="260" y="120" width="14" height="156" rx="7" fill="url(#vybeonGrad)"/>
+  <rect x="285" y="152" width="14" height="108" rx="7" fill="url(#vybeonGrad)"/>
+  <path d="M148 168 L256 376 L364 168 L320 168 L256 296 L192 168 Z" fill="url(#vybeonGrad)"/>
 </svg>

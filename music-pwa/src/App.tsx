@@ -624,7 +624,7 @@ function App() {
         <header className="sticky top-0 z-10 border-b border-white/[0.06] bg-[#090b0d]/90 px-4 py-4 backdrop-blur-xl sm:px-7 lg:px-10">
           <div className="mx-auto flex max-w-[1500px] items-center justify-between">
             <div className="lg:hidden"><Brand onHome={() => selectSection('home')} compact /></div>
-            <div className="hidden items-center gap-2 text-sm text-[#8d9692] lg:flex"><span>Raaga</span><span className="text-[#4c5350]">/</span><span className="text-[#f3f4ef]">{primaryNav.find((item) => item.id === section)?.label ?? auxiliaryNav.find((item) => item.id === section)?.label ?? 'Your Library'}</span></div>
+            <div className="hidden items-center gap-2 text-sm text-[#8d9692] lg:flex"><span>VYBEON</span><span className="text-[#4c5350]">/</span><span className="text-[#f3f4ef]">{primaryNav.find((item) => item.id === section)?.label ?? auxiliaryNav.find((item) => item.id === section)?.label ?? 'Your Library'}</span></div>
             <div className="flex items-center gap-2">
               {!isStandalone && installPrompt && (
                 <button
@@ -760,7 +760,7 @@ function App() {
 function Brand({ onHome, compact = false }: { onHome: () => void; compact?: boolean }) {
   return <button type="button" onClick={onHome} aria-label="Raaga home" className={'flex items-center gap-3 text-left ' + (compact ? '' : 'px-2')}>
     <span className="grid size-10 shrink-0 place-items-center rounded-2xl bg-[#b5ef68] text-[#17220e] shadow-[0_8px_30px_rgba(181,239,104,.16)]"><Music2 size={20} /></span>
-    <span><span className="block text-[17px] font-bold tracking-[-0.04em]">raaga</span><span className="block text-[8px] font-semibold uppercase tracking-[0.23em] text-[#727a78]">music in your language</span></span>
+    <span><span className="block text-[17px] font-bold tracking-[-0.04em]">VYBEON</span><span className="block text-[8px] font-semibold uppercase tracking-[0.23em] text-[#727a78]">Feel every frequency.</span></span>
   </button>
 }
 

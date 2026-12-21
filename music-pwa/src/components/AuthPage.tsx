@@ -90,13 +90,13 @@ export function AuthPage({ initialView = 'login', onResetComplete }: AuthPagePro
             <Music2 size={20} />
           </span>
           <div>
-            <span className="block text-[17px] font-bold tracking-[-0.04em]">raaga</span>
-            <span className="block text-[8px] font-semibold uppercase tracking-[0.23em] text-[#727a78]">music in your language</span>
+            <span className="block text-[17px] font-bold tracking-[-0.04em]">VYBEON</span>
+            <span className="block text-[8px] font-semibold uppercase tracking-[0.23em] text-[#727a78]">Feel every frequency.</span>
           </div>
         </div>
 
         <h1 className="mt-7 text-2xl font-semibold tracking-tight">
-          {view === 'login' && 'Sign in to Raaga'}
+          {view === 'login' && 'Sign in to VYBEON'}
           {view === 'register' && 'Create your account'}
           {view === 'forgot' && 'Reset your password'}
           {view === 'reset' && 'Set a new password'}
