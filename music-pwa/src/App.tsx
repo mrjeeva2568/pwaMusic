@@ -759,7 +759,7 @@ function App() {
 
 function Brand({ onHome, compact = false }: { onHome: () => void; compact?: boolean }) {
   return <button type="button" onClick={onHome} aria-label="Raaga home" className={'flex items-center gap-3 text-left ' + (compact ? '' : 'px-2')}>
-    <span className="grid size-10 shrink-0 place-items-center rounded-2xl bg-[#b5ef68] text-[#17220e] shadow-[0_8px_30px_rgba(181,239,104,.16)]"><Music2 size={20} /></span>
+    <img src="/app-icon.svg" alt="" className="size-10 shrink-0 rounded-2xl shadow-[0_8px_30px_rgba(255,46,147,.2)]" />
     <span><span className="block text-[17px] font-bold tracking-[-0.04em]">VYBEON</span><span className="block text-[8px] font-semibold uppercase tracking-[0.23em] text-[#727a78]">Feel every frequency.</span></span>
   </button>
 }

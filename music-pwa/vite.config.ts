@@ -11,21 +11,19 @@ export default defineConfig({
     tailwindcss(),
     VitePWA({
       registerType: 'autoUpdate',
-      includeAssets: ['app-icon.svg', 'pwa-192.png', 'pwa-512.png'],
+      includeAssets: ['app-icon.svg'],
       manifest: {
-        name: 'Raaga — Indian Music',
-        short_name: 'Raaga',
-        description: 'Discover Indian-language music and stream with JioSaavn.',
+        name: 'VYBEON — Feel every frequency.',
+        short_name: 'VYBEON',
+        description: 'Feel every frequency. Stream music with VYBEON.',
         id: '/',
         scope: '/',
-        theme_color: '#090b0d',
-        background_color: '#090b0d',
+        theme_color: '#090910',
+        background_color: '#090910',
         display: 'standalone',
         start_url: '/',
         icons: [
-          { src: '/pwa-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
-          { src: '/pwa-512.png', sizes: '512x512', type: 'image/png', purpose: 'any maskable' },
-          { src: '/app-icon.svg', sizes: 'any', type: 'image/svg+xml', purpose: 'any' },
+          { src: '/app-icon.svg', sizes: 'any', type: 'image/svg+xml', purpose: 'any maskable' },
         ],
       },
       workbox: {

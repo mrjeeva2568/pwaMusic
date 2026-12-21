@@ -86,9 +86,7 @@ export function AuthPage({ initialView = 'login', onResetComplete }: AuthPagePro
     <main className="grid min-h-dvh place-items-center bg-[#090b0d] px-4 py-10 text-[#f3f4ef] selection:bg-[#b5ef68] selection:text-[#13200a]">
       <div className="w-full max-w-md rounded-[28px] border border-white/[0.08] bg-[#111517] p-6 shadow-2xl shadow-black/40 sm:p-8">
         <div className="flex items-center gap-3">
-          <span className="grid size-10 shrink-0 place-items-center rounded-2xl bg-[#b5ef68] text-[#17220e] shadow-[0_8px_30px_rgba(181,239,104,.16)]">
-            <Music2 size={20} />
-          </span>
+          <img src="/app-icon.svg" alt="" className="size-10 shrink-0 rounded-2xl shadow-[0_8px_30px_rgba(255,46,147,.2)]" />
           <div>
             <span className="block text-[17px] font-bold tracking-[-0.04em]">VYBEON</span>
             <span className="block text-[8px] font-semibold uppercase tracking-[0.23em] text-[#727a78]">Feel every frequency.</span>
