@@ -47,6 +47,15 @@ export async function updatePassword(newPassword: string) {
   if (error) throw error
 }
 
+export async function signInWithOAuth(provider: 'google' | 'github') {
+  if (!supabase) throw new Error('Supabase is not configured.')
+  const { error } = await supabase.auth.signInWithOAuth({
+    provider,
+    options: { redirectTo: window.location.origin },
+  })
+  if (error) throw error
+}
+
 export async function signOutUser() {
   if (!supabase) return
   const { error } = await supabase.auth.signOut()

@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react'
 import { AlertCircle, CheckCircle2, KeyRound, LoaderCircle, Lock, Mail, Music2 } from 'lucide-react'
-import { sendPasswordReset, signInWithEmail, signUpWithEmail, updatePassword } from '../services/supabase'
+import { sendPasswordReset, signInWithEmail, signInWithOAuth, signUpWithEmail, updatePassword } from '../services/supabase'
 
 export type AuthView = 'login' | 'register' | 'forgot' | 'reset'
 
@@ -22,6 +22,19 @@ export function AuthPage({ initialView = 'login', onResetComplete }: AuthPagePro
     setView(next)
     setError('')
     setMessage('')
+  }
+
+  async function handleOAuth(provider: 'google' | 'github') {
+    if (busy) return
+    setError('')
+    setMessage('')
+    setBusy(true)
+    try {
+      await signInWithOAuth(provider)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'OAuth sign-in failed.')
+      setBusy(false)
+    }
   }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
@@ -106,6 +119,24 @@ export function AuthPage({ initialView = 'login', onResetComplete }: AuthPagePro
           <div role="status" className="mt-5 flex items-start gap-2 rounded-xl border border-[#b5ef68]/20 bg-[#b5ef68]/[0.07] p-3 text-xs leading-5 text-[#d9f6b5]">
             <CheckCircle2 size={15} className="mt-0.5 shrink-0" />
             <span>{message}</span>
+          </div>
+        )}
+
+        {(view === 'login' || view === 'register') && (
+          <div className="mt-6">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void handleOAuth('google')}
+              className="flex w-full items-center justify-center gap-2 rounded-xl border border-white/10 bg-[#0b0e10] px-4 py-2.5 text-xs font-medium text-[#f3f4ef] transition hover:border-[#b5ef68]/40 hover:bg-white/[0.04] disabled:opacity-50"
+            >
+              Continue with Google
+            </button>
+            <div className="my-5 flex items-center gap-3 text-[10px] uppercase tracking-[0.2em] text-[#727a78]">
+              <span className="h-px flex-1 bg-white/[0.08]" />
+              <span>or</span>
+              <span className="h-px flex-1 bg-white/[0.08]" />
+            </div>
           </div>
         )}
 
