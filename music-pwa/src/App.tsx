@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { User } from '@supabase/supabase-js'
 import {
-  AlertCircle, AudioLines, Clock3, Heart, House, Library, ListMusic, LogOut, Music2, Radio, RefreshCw, Search, Settings2, UserRound, WifiOff,
+  AlertCircle, AudioLines, Clock3, Download, Heart, House, Library, ListMusic, LogOut, Music2, Radio, RefreshCw, Search, Settings2, UserRound, WifiOff,
   type LucideIcon,
 } from 'lucide-react'
 import { AuthPage } from './components/AuthPage'
@@ -46,6 +46,17 @@ function App() {
   const [quality, setQuality] = useState<Quality>(DEFAULT_SETTINGS.preferredQuality)
   const [volume, setVolume] = useState(DEFAULT_SETTINGS.volume)
   const [autoplay, setAutoplay] = useState(DEFAULT_SETTINGS.autoplay)
+  const [installPrompt, setInstallPrompt] = useState<{ prompt: () => Promise<void> } | null>(null)
+  const isStandalone = typeof window !== 'undefined' && (window.matchMedia('(display-mode: standalone)').matches || Boolean((navigator as { standalone?: boolean }).standalone))
+
+  useEffect(() => {
+    const handler = (event: Event) => {
+      event.preventDefault()
+      setInstallPrompt(event as unknown as { prompt: () => Promise<void> })
+    }
+    window.addEventListener('beforeinstallprompt', handler)
+    return () => window.removeEventListener('beforeinstallprompt', handler)
+  }, [])
   const [favorites, setFavorites] = useState<LibrarySong[]>([])
   const [playlists, setPlaylists] = useState<UserPlaylist[]>([])
   const [recent, setRecent] = useState<RecentSong[]>([])
@@ -614,7 +625,22 @@ function App() {
           <div className="mx-auto flex max-w-[1500px] items-center justify-between">
             <div className="lg:hidden"><Brand onHome={() => selectSection('home')} compact /></div>
             <div className="hidden items-center gap-2 text-sm text-[#8d9692] lg:flex"><span>Raaga</span><span className="text-[#4c5350]">/</span><span className="text-[#f3f4ef]">{primaryNav.find((item) => item.id === section)?.label ?? auxiliaryNav.find((item) => item.id === section)?.label ?? 'Your Library'}</span></div>
-            <button type="button" onClick={() => selectSection('settings')} aria-label="Open settings" className="grid size-10 place-items-center rounded-full border border-white/[0.08] bg-white/[0.035] text-[#aab2ae] transition hover:border-[#b5ef68]/30 hover:text-[#d9f6b5]"><Settings2 size={17} /></button>
+            <div className="flex items-center gap-2">
+              {!isStandalone && installPrompt && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void installPrompt.prompt()
+                    setInstallPrompt(null)
+                  }}
+                  className="inline-flex h-10 items-center gap-1.5 rounded-full border border-[#b5ef68]/30 bg-[#b5ef68]/10 px-3.5 text-xs font-semibold text-[#d9f6b5] transition hover:bg-[#b5ef68]/20"
+                >
+                  <Download size={14} />
+                  <span>Install App</span>
+                </button>
+              )}
+              <button type="button" onClick={() => selectSection('settings')} aria-label="Open settings" className="grid size-10 place-items-center rounded-full border border-white/[0.08] bg-white/[0.035] text-[#aab2ae] transition hover:border-[#b5ef68]/30 hover:text-[#d9f6b5]"><Settings2 size={17} /></button>
+            </div>
           </div>
         </header>
 
@@ -696,8 +722,9 @@ function App() {
         {primaryNav.map(({ id, label, icon: Icon }) => <button key={id} type="button" onClick={() => selectSection(id)} aria-current={section === id ? 'page' : undefined} className={'flex min-h-14 flex-col items-center justify-center gap-1 rounded-xl text-[9px] font-medium transition ' + (section === id ? 'text-[#c6f294]' : 'text-[#737b77] hover:text-[#e3e8e2]')}><Icon size={19} strokeWidth={section === id ? 2.2 : 1.7} /><span>{label === 'Your Library' ? 'Library' : label}</span></button>)}
       </nav>
 
-      <PlayerBar
-        song={currentSong}
+      {currentSong && (
+        <PlayerBar
+          song={currentSong}
         streamUrl={streamUrl}
         loading={streamLoading}
         error={streamError}
@@ -724,7 +751,8 @@ function App() {
         onQualityChange={changeQuality}
         onShuffleToggle={() => setShuffle((value) => !value)}
         onRepeatCycle={() => setRepeat((value) => value === 'off' ? 'all' : value === 'all' ? 'one' : 'off')}
-      />
+        />
+      )}
     </main>
   )
 }
