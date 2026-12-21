@@ -372,9 +372,9 @@ function App() {
   function removeQueueItem(index: number) {
     const current = indexRef.current
     const items = queueRef.current
-    if (current === null || index === current || !Number.isInteger(index) || index < 0 || index >= items.length) return
+    if ((current !== null && index === current) || !Number.isInteger(index) || index < 0 || index >= items.length) return
     const nextItems = items.filter((_, itemIndex) => itemIndex !== index)
-    const nextIndex = index < current ? current - 1 : current
+    const nextIndex = current === null ? null : index < current ? current - 1 : current
     queueRef.current = nextItems
     indexRef.current = nextIndex
     const nextHistory = remapIndexes(historyRef.current, index)
