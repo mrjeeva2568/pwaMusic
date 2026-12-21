@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { User } from '@supabase/supabase-js'
 import {
-  AlertCircle, AudioLines, Clock3, Download, Heart, House, Library, ListMusic, LogOut, Music2, Radio, RefreshCw, Search, Settings2, UserRound, WifiOff,
+  AlertCircle, AudioLines, Clock3, Download, Heart, House, Library, ListMusic, LogOut, Radio, RefreshCw, Search, Settings2, UserRound, WifiOff,
   type LucideIcon,
 } from 'lucide-react'
 import { AuthPage } from './components/AuthPage'

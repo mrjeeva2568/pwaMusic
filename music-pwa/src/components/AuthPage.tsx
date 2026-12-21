@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react'
-import { AlertCircle, CheckCircle2, KeyRound, LoaderCircle, Lock, Mail, Music2 } from 'lucide-react'
+import { AlertCircle, CheckCircle2, KeyRound, LoaderCircle, Lock, Mail } from 'lucide-react'
 import { sendPasswordReset, signInWithEmail, signInWithOAuth, signUpWithEmail, updatePassword } from '../services/supabase'
 
 export type AuthView = 'login' | 'register' | 'forgot' | 'reset'
