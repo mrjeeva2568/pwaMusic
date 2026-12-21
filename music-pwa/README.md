@@ -37,3 +37,14 @@ IndexedDB contains only song metadata for favorites, recently played items, loca
 
 The queue, current stream URL, player position, and playback state are session memory. The player supports play/pause, seek, volume, quality selection, queue navigation, shuffle, repeat, and browser Media Session actions where supported.
 
+
+
+## Third-party API Acknowledgement
+
+Raaga uses an open-source JioSaavn API implementation.
+
+The API implementation is licensed under the MIT License.
+
+Original copyright: Copyright (c) 2024 Sumit Kolhe.
+
+This project is an independent personal project and is not officially affiliated with or endorsed by JioSaavn.
