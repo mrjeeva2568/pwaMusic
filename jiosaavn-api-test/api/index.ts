@@ -1,5 +1,5 @@
 import { handle } from 'hono/vercel'
-import app from '../dist/server.js'
+import app from '../src/server'
 
 export const GET = handle(app)
 export const POST = handle(app)
