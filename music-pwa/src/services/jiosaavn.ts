@@ -104,7 +104,28 @@ export class JioSaavnError extends Error {
 
 const API_BASE = (import.meta.env?.VITE_JIOSAAVN_API_BASE_URL || '/api').replace(/\/+$/, '')
 const REQUEST_TIMEOUT_MS = 18_000
-const RETRYABLE_STATUS = new Set([429, 500, 502, 503, 504])
+const MAX_RETRY_WINDOW_MS = 90_000
+const RETRYABLE_STATUS = new Set([429, 502, 503, 504])
+const responseCache = new Map<string, unknown>()
+type WakingListener = (waking: boolean) => void
+const wakingListeners = new Set<WakingListener>()
+
+export function subscribeServerWaking(listener: WakingListener): () => void {
+  wakingListeners.add(listener)
+  return () => { wakingListeners.delete(listener) }
+}
+
+function notifyWaking(waking: boolean) {
+  for (const listener of wakingListeners) listener(waking)
+}
+
+export async function pingHealth(): Promise<void> {
+  try {
+    await fetch(API_BASE + '/health', { method: 'GET', signal: AbortSignal.timeout(10_000) })
+  } catch {
+    // Best-effort wakeup ping for Render free-tier cold starts
+  }
+}
 
 function waitBeforeRetry(delay: number, signal?: AbortSignal) {
   return new Promise<void>((resolve, reject) => {
@@ -125,48 +146,49 @@ function waitBeforeRetry(delay: number, signal?: AbortSignal) {
   })
 }
 
-function retryDelay(response?: Response) {
-  const retryAfter = response?.headers.get('Retry-After')
-  if (retryAfter) {
-    const seconds = Number(retryAfter)
-    const delay = Number.isFinite(seconds)
-      ? seconds * 1000
-      : Date.parse(retryAfter) - Date.now()
-    if (Number.isFinite(delay)) return delay >= 0 && delay <= 1_500 ? Math.max(200, delay) : null
-  }
-  return 350
-}
-
 async function request<T>(path: string, signal?: AbortSignal): Promise<T> {
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    let response: Response
-    try {
-      const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS)
-      const combined = signal ? AbortSignal.any([signal, timeout]) : timeout
-      response = await fetch(API_BASE + path, {
-        method: 'GET',
-        signal: combined,
-        headers: { Accept: 'application/json' },
-      })
-    } catch (error) {
-      if (signal?.aborted) throw signal.reason ?? new DOMException('The request was cancelled.', 'AbortError')
-      const isTimeout = error instanceof DOMException && error.name === 'TimeoutError'
-      if (attempt === 0) {
-        await waitBeforeRetry(350, signal)
-        continue
-      }
-      if (isTimeout) throw new JioSaavnError('The JioSaavn API timed out twice. Check your connection and try again.')
-      throw new JioSaavnError('The JioSaavn API could not be reached after a retry. Check the API server and your connection.')
-    }
+  const startedAt = Date.now()
+  let delayMs = 1_500
+  let attempt = 0
 
-    if (!response.ok && attempt === 0 && RETRYABLE_STATUS.has(response.status)) {
-      const delay = retryDelay(response)
-      if (delay !== null) {
-        await response.body?.cancel().catch(() => undefined)
-        await waitBeforeRetry(delay, signal)
-        continue
+  try {
+    while (true) {
+      let response: Response
+      try {
+        const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+        const combined = signal ? AbortSignal.any([signal, timeout]) : timeout
+        response = await fetch(API_BASE + path, {
+          method: 'GET',
+          signal: combined,
+          headers: { Accept: 'application/json' },
+        })
+      } catch (error) {
+        if (signal?.aborted) throw signal.reason ?? new DOMException('The request was cancelled.', 'AbortError')
+        const elapsed = Date.now() - startedAt
+        if (elapsed + delayMs < MAX_RETRY_WINDOW_MS) {
+          notifyWaking(true)
+          await waitBeforeRetry(delayMs, signal)
+          delayMs = Math.min(20_000, delayMs * 2)
+          attempt += 1
+          continue
+        }
+        if (responseCache.has(path)) return responseCache.get(path) as T
+        const isTimeout = error instanceof DOMException && error.name === 'TimeoutError'
+        if (isTimeout) throw new JioSaavnError('The JioSaavn API timed out. Check your connection and try again.')
+        throw new JioSaavnError('The JioSaavn API could not be reached after retries. Check the API server and your connection.')
       }
-    }
+
+      if (!response.ok && RETRYABLE_STATUS.has(response.status)) {
+        const elapsed = Date.now() - startedAt
+        if (elapsed + delayMs < MAX_RETRY_WINDOW_MS) {
+          notifyWaking(true)
+          await response.body?.cancel().catch(() => undefined)
+          await waitBeforeRetry(delayMs, signal)
+          delayMs = Math.min(20_000, delayMs * 2)
+          attempt += 1
+          continue
+        }
+      }
 
     let payload: ApiEnvelope<T> | undefined
     try {
@@ -195,9 +217,12 @@ async function request<T>(path: string, signal?: AbortSignal): Promise<T> {
     if (!payload || !('data' in payload)) {
       throw new JioSaavnError('The JioSaavn API response did not contain data.', response.status)
     }
+    responseCache.set(path, payload.data)
     return payload.data
+    }
+  } finally {
+    if (attempt > 0) notifyWaking(false)
   }
-  throw new JioSaavnError('The JioSaavn API request could not be completed.')
 }
 
 export async function searchSongs(query: string, page = 0, signal?: AbortSignal) {
