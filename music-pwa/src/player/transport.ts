@@ -45,15 +45,15 @@ export function planNext(snapshot: TransportSnapshot, random: () => number = Mat
     }
   }
 
-  if (current < snapshot.queueLength - 1) {
-    return { type: 'goto', index: current + 1, shufflePlayed: snapshot.shufflePlayed, history: snapshot.history }
+  if (snapshot.queueLength === 1) {
+    return { type: 'restart' }
   }
-  if (snapshot.repeat === 'all') {
-    return snapshot.queueLength === 1
-      ? { type: 'restart' }
-      : { type: 'goto', index: 0, shufflePlayed: snapshot.shufflePlayed, history: snapshot.history }
+  return {
+    type: 'goto',
+    index: (current + 1) % snapshot.queueLength,
+    shufflePlayed: snapshot.shufflePlayed,
+    history: [...snapshot.history, current],
   }
-  return { type: 'none' }
 }
 
 export function planPrevious(snapshot: TransportSnapshot): TransportStep {
