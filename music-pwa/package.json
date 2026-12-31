@@ -8,7 +8,7 @@
     "build": "tsc -b && vite build",
     "lint": "oxlint",
     "preview": "vite preview",
-    "test": "node --test --experimental-strip-types tests/transport.test.ts tests/jiosaavn.test.ts tests/syncMeta.test.ts"
+    "test": "node --test --experimental-strip-types tests/transport.test.ts tests/jiosaavn.test.ts tests/syncMeta.test.ts tests/playerFeatures.test.ts"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.120.1",

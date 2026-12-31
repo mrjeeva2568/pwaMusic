@@ -24,11 +24,12 @@ function snapshot(overrides: Partial<TransportSnapshot> = {}): TransportSnapshot
 }
 
 describe('planNext', () => {
-  it('advances through a linear queue and stops at the end', () => {
+  it('advances through a linear queue and wraps around', () => {
     const middle = planNext(snapshot({ currentIndex: 1 }))
-    assert.deepEqual(middle, { type: 'goto', index: 2, shufflePlayed: [], history: [] })
-    assert.equal(planNext(snapshot({ currentIndex: 2 })).type, 'none')
-    assert.equal(canAdvance(snapshot({ currentIndex: 2 })), false)
+    assert.deepEqual(middle, { type: 'goto', index: 2, shufflePlayed: [], history: [1] })
+    const end = planNext(snapshot({ currentIndex: 2 }))
+    assert.deepEqual(end, { type: 'goto', index: 0, shufflePlayed: [], history: [2] })
+    assert.equal(canAdvance(snapshot({ currentIndex: 2 })), true)
   })
 
   it('wraps repeat all across multiple songs and replays a one-song queue', () => {
