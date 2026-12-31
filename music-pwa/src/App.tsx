@@ -4,6 +4,7 @@ import {
   AlertCircle, AudioLines, Clock3, Download, Heart, House, Library, ListMusic, LogOut, Radio, RefreshCw, Search, Settings2, UserRound, WifiOff,
   type LucideIcon,
 } from 'lucide-react'
+import { startBackgroundRefreshListeners } from './services/backgroundRefresh'
 import { AuthPage } from './components/AuthPage'
 import { isSupabaseConfigured, signOutUser, supabase } from './services/supabase'
 import {
@@ -50,13 +51,7 @@ function App() {
   const isStandalone = typeof window !== 'undefined' && (window.matchMedia('(display-mode: standalone)').matches || Boolean((navigator as { standalone?: boolean }).standalone))
 
   useEffect(() => {
-    const onVisible = () => {
-      if (document.visibilityState === 'visible') {
-        void fetch((import.meta.env?.VITE_JIOSAAVN_API_BASE_URL || '/api').replace(/\/+$/, '') + '/health').catch(() => undefined)
-      }
-    }
-    document.addEventListener('visibilitychange', onVisible)
-    return () => document.removeEventListener('visibilitychange', onVisible)
+    return startBackgroundRefreshListeners()
   }, [])
 
   useEffect(() => {
