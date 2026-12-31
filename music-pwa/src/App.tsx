@@ -50,6 +50,16 @@ function App() {
   const isStandalone = typeof window !== 'undefined' && (window.matchMedia('(display-mode: standalone)').matches || Boolean((navigator as { standalone?: boolean }).standalone))
 
   useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void fetch((import.meta.env?.VITE_JIOSAAVN_API_BASE_URL || '/api').replace(/\/+$/, '') + '/health').catch(() => undefined)
+      }
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => document.removeEventListener('visibilitychange', onVisible)
+  }, [])
+
+  useEffect(() => {
     const handler = (event: Event) => {
       event.preventDefault()
       setInstallPrompt(event as unknown as { prompt: () => Promise<void> })
