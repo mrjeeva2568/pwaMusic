@@ -4,6 +4,7 @@ import {
   Shuffle, SkipBack, SkipForward, Sparkles, Volume2, VolumeX, X,
 } from 'lucide-react'
 import { previousShouldRestart } from '../player/transport'
+import { StreamRecoveryController, type InitialSeekTarget } from '../player/streamRecovery'
 import { getArtwork, getArtistNames, getSongLyrics, type Quality, type SaavnLyrics, type SaavnSong } from '../services/jiosaavn'
 
 export type RepeatMode = 'off' | 'all' | 'one'
@@ -15,7 +16,7 @@ interface PlayerBarProps {
   error: string
   playToken: number
   replayToken: number
-  initialPosition?: number
+  initialSeek?: InitialSeekTarget | null
   volume: number
   quality: Quality
   shuffle: boolean
@@ -33,6 +34,7 @@ interface PlayerBarProps {
   onClearQueue: () => void
   onRemoveQueueItem: (index: number) => void
   onStarted: () => void
+  onInitialSeekConsumed?: () => void
   onPositionChange?: (position: number) => void
   onPrefetchNext?: () => void
   onVolumeChange: (volume: number) => void
@@ -87,27 +89,30 @@ export function PlayerBar(props: PlayerBarProps) {
   const playAttemptRef = useRef<Promise<void> | null>(null)
   const playAttemptSequence = useRef(0)
   const startedStreamRef = useRef('')
-  const lastSongIdRef = useRef<string | null>(null)
-  const pendingSeekRef = useRef<number | null>(null)
-  const userWantsPlaybackRef = useRef(false)
-  const userInitiatedPauseRef = useRef(false)
-  const recoveryAttemptsRef = useRef(0)
-  const unexpectedPauseAttemptsRef = useRef(0)
+  const controllerRef = useRef<StreamRecoveryController | null>(null)
+  if (!controllerRef.current) {
+    controllerRef.current = new StreamRecoveryController()
+  }
+  const recovery = controllerRef.current
   const stallTimerRef = useRef<number | null>(null)
   const recoveryTimerRef = useRef<number | null>(null)
   const prefetchedForSongRef = useRef<string | null>(null)
+  const [recovering, setRecovering] = useState(false)
   const callbacksRef = useRef({
     onPrevious: props.onPrevious,
     onNext: props.onNext,
     onRetry: props.onRetry,
+    onInitialSeekConsumed: props.onInitialSeekConsumed,
   })
   callbacksRef.current = {
     onPrevious: props.onPrevious,
     onNext: props.onNext,
     onRetry: props.onRetry,
+    onInitialSeekConsumed: props.onInitialSeekConsumed,
   }
   const artwork = props.song ? getArtwork(props.song, '500x500') : undefined
-  const reportedError = localError || props.error
+  const showResolveError = recovery.shouldShowResolveError(props.error, props.loading) && !recovering
+  const reportedError = localError || (showResolveError ? props.error : '')
   const active = Boolean(props.streamUrl) && !props.loading
 
   const clearStallTimer = useCallback(() => {
@@ -124,6 +129,8 @@ export function PlayerBar(props: PlayerBarProps) {
     }
   }, [])
 
+  const userInitiatedPauseRef = useRef(false)
+
   const attemptPlay = useCallback(async (force = false) => {
     const audio = audioRef.current
     if (!audio || (!audio.paused && !force) || playAttemptRef.current) return
@@ -135,7 +142,8 @@ export function PlayerBar(props: PlayerBarProps) {
       if (import.meta.env.DEV) console.debug('[PlayerBar] audio.play sync error:', reason)
       if (sequence === playAttemptSequence.current) {
         const notAllowed = reason instanceof DOMException && reason.name === 'NotAllowedError'
-        if (notAllowed) userWantsPlaybackRef.current = false
+        recovery.onPlayRejected(notAllowed)
+        setRecovering(false)
         setLocalError(notAllowed
           ? 'Tap Play to allow playback in this browser.'
           : 'Playback could not start. Check your connection and retry the stream.')
@@ -147,50 +155,79 @@ export function PlayerBar(props: PlayerBarProps) {
       await attempt
       if (sequence === playAttemptSequence.current) {
         setLocalError('')
-        recoveryAttemptsRef.current = 0
-        unexpectedPauseAttemptsRef.current = 0
+        setRecovering(false)
+        recovery.onPlaySuccess()
       }
     } catch (reason) {
       if (sequence !== playAttemptSequence.current || (reason instanceof DOMException && reason.name === 'AbortError')) return
       if (import.meta.env.DEV) console.debug('[PlayerBar] audio.play rejected:', reason)
       const notAllowed = reason instanceof DOMException && reason.name === 'NotAllowedError'
-      if (notAllowed) userWantsPlaybackRef.current = false
+      recovery.onPlayRejected(notAllowed)
+      setRecovering(false)
       setLocalError(notAllowed
         ? 'The stream is ready. Tap Play to allow playback in this browser.'
         : 'Playback could not start. Check your connection and retry the stream.')
     } finally {
       if (playAttemptRef.current === attempt) playAttemptRef.current = null
     }
-  }, [])
+  }, [recovery])
 
-  const triggerStreamRecovery = useCallback((reason: string) => {
-    if (!userWantsPlaybackRef.current || !props.song?.id) return
+  const triggerStreamRecovery = useCallback((reason: string, immediate = false) => {
+    if (!props.song?.id) return
     clearStallTimer()
     clearRecoveryTimer()
-    const attemptNum = recoveryAttemptsRef.current
-    if (attemptNum >= 4) {
+    const currentPos = audioRef.current?.currentTime
+    const plan = recovery.scheduleRecovery(currentPos)
+    if (plan.exhausted) {
       if (import.meta.env.DEV) console.debug('[PlayerBar] recovery exhausted:', reason)
+      setRecovering(false)
       setLocalError('Stream interrupted. Check your connection and tap Retry.')
       return
     }
-    const delayMs = Math.min(12_000, 1_500 * Math.pow(2, attemptNum))
-    recoveryAttemptsRef.current = attemptNum + 1
-    if (import.meta.env.DEV) console.debug(`[PlayerBar] scheduling recovery #${attemptNum + 1} in ${delayMs}ms (${reason})`)
+    if (!plan.scheduled) return
+    const delayMs = immediate ? 0 : plan.delayMs
+    setLocalError('')
+    setRecovering(true)
+    if (import.meta.env.DEV) console.debug(`[PlayerBar] scheduling recovery #${plan.attempt} in ${delayMs}ms (${reason})`)
     const targetSongId = props.song.id
     recoveryTimerRef.current = window.setTimeout(() => {
       recoveryTimerRef.current = null
-      if (!userWantsPlaybackRef.current || lastSongIdRef.current !== targetSongId) return
+      if (!recovery.userWantsPlayback || recovery.lastSongId !== targetSongId) {
+        setRecovering(false)
+        return
+      }
       if (audioRef.current && audioRef.current.currentTime > 0) {
-        pendingSeekRef.current = audioRef.current.currentTime
+        recovery.onPositionCaptured(audioRef.current.currentTime)
       }
       callbacksRef.current.onRetry(true)
     }, delayMs)
-  }, [clearRecoveryTimer, clearStallTimer, props.song?.id])
+  }, [clearRecoveryTimer, clearStallTimer, props.song?.id, recovery])
+
+  const handleManualRetry = useCallback(() => {
+    clearStallTimer()
+    clearRecoveryTimer()
+    if (audioRef.current && audioRef.current.currentTime > 0) {
+      recovery.onPositionCaptured(audioRef.current.currentTime)
+    }
+    recovery.onManualRetry()
+    setLocalError('')
+    setRecovering(true)
+    callbacksRef.current.onRetry(true)
+  }, [clearRecoveryTimer, clearStallTimer, recovery])
+
+  useEffect(() => {
+    if (props.loading || !props.error || !props.song?.id) return
+    if (recovery.userWantsPlayback && !recovery.notAllowed && !recovery.exhausted) {
+      triggerStreamRecovery('resolve-error')
+    } else if (recovery.exhausted) {
+      setRecovering(false)
+    }
+  }, [props.error, props.loading, props.song?.id, recovery, triggerStreamRecovery])
 
   useEffect(() => {
     const resumePending = () => {
-      if (userWantsPlaybackRef.current && recoveryAttemptsRef.current > 0 && audioRef.current?.paused) {
-        triggerStreamRecovery('network-or-visibility-resume')
+      if (recovery.shouldResumeOnOnline() && !props.loading && audioRef.current?.paused) {
+        triggerStreamRecovery('online-or-visibility-resume', true)
       }
     }
     const onVisible = () => {
@@ -204,7 +241,7 @@ export function PlayerBar(props: PlayerBarProps) {
       window.removeEventListener('focus', resumePending)
       document.removeEventListener('visibilitychange', onVisible)
     }
-  }, [triggerStreamRecovery])
+  }, [props.loading, recovery, triggerStreamRecovery])
 
   useEffect(() => {
     const audio = audioRef.current
@@ -212,39 +249,64 @@ export function PlayerBar(props: PlayerBarProps) {
     playAttemptSequence.current += 1
     playAttemptRef.current = null
     clearStallTimer()
-    clearRecoveryTimer()
-    if (!props.streamUrl) {
+
+    const result = recovery.syncStream({
+      songId: props.song?.id ?? null,
+      streamUrl: props.streamUrl,
+      playToken: props.playToken,
+      initialSeek: props.initialSeek ?? null,
+      audioCurrentTime: audio.currentTime,
+    })
+
+    if (result.action === 'full_reset') {
+      clearRecoveryTimer()
+      audio.pause()
+      audio.removeAttribute('src')
+      audio.load()
+      setPlaying(false)
+      setRecovering(false)
+      setLocalError('')
+      setCurrentTime(0)
+      setDuration(0)
+      startedStreamRef.current = ''
+      prefetchedForSongRef.current = null
+      return
+    }
+
+    if (result.action === 'preserve_pending') {
+      // Keep position, retry count, and playback intent while resolving a fresh URL.
       audio.pause()
       audio.removeAttribute('src')
       audio.load()
       setPlaying(false)
       startedStreamRef.current = ''
-      lastSongIdRef.current = null
-      pendingSeekRef.current = null
-      userWantsPlaybackRef.current = false
-      recoveryAttemptsRef.current = 0
-      unexpectedPauseAttemptsRef.current = 0
+      if (result.isNewSong) {
+        clearRecoveryTimer()
+        setRecovering(false)
+        setLocalError('')
+        prefetchedForSongRef.current = null
+        setCurrentTime(0)
+        setDuration(0)
+      }
       return
     }
-    const sameSong = Boolean(props.song?.id && lastSongIdRef.current === props.song.id)
-    if (!sameSong) {
-      pendingSeekRef.current = props.initialPosition && props.initialPosition > 0 ? props.initialPosition : null
-      recoveryAttemptsRef.current = 0
-      unexpectedPauseAttemptsRef.current = 0
-      prefetchedForSongRef.current = null
-      setCurrentTime(props.initialPosition || 0)
-      setDuration(0)
-    } else if (audio.currentTime > 0) {
-      pendingSeekRef.current = audio.currentTime
+
+    clearRecoveryTimer()
+    setRecovering(false)
+    if (result.consumeInitialSeek) {
+      callbacksRef.current.onInitialSeekConsumed?.()
     }
-    lastSongIdRef.current = props.song?.id ?? null
+    if (result.isNewSong) {
+      prefetchedForSongRef.current = null
+      setCurrentTime(result.seekTo ?? 0)
+      setDuration(0)
+    }
     startedStreamRef.current = ''
     setLocalError('')
-    if (props.playToken > 0) userWantsPlaybackRef.current = true
     audio.pause()
     audio.load()
-    if (props.playToken > 0) void attemptPlay()
-  }, [attemptPlay, clearRecoveryTimer, clearStallTimer, props.initialPosition, props.streamUrl, props.playToken, props.song?.id])
+    if (result.shouldPlay) void attemptPlay()
+  }, [attemptPlay, clearRecoveryTimer, clearStallTimer, props.initialSeek, props.streamUrl, props.playToken, props.song?.id, recovery])
 
   useEffect(() => {
     const audio = audioRef.current
@@ -299,11 +361,13 @@ export function PlayerBar(props: PlayerBarProps) {
   useEffect(() => {
     if (!('mediaSession' in navigator)) return
     setMediaAction('play', () => {
-      userWantsPlaybackRef.current = true
+      recovery.onUserPlay()
       void attemptPlay()
     })
     setMediaAction('pause', () => {
-      userWantsPlaybackRef.current = false
+      recovery.onUserPause()
+      clearRecoveryTimer()
+      setRecovering(false)
       userInitiatedPauseRef.current = true
       audioRef.current?.pause()
     })
@@ -394,10 +458,12 @@ export function PlayerBar(props: PlayerBarProps) {
     const audio = audioRef.current
     if (!audio || !active) return
     if (audio.paused) {
-      userWantsPlaybackRef.current = true
+      recovery.onUserPlay()
       void attemptPlay()
     } else {
-      userWantsPlaybackRef.current = false
+      recovery.onUserPause()
+      clearRecoveryTimer()
+      setRecovering(false)
       userInitiatedPauseRef.current = true
       audio.pause()
     }
@@ -449,22 +515,23 @@ export function PlayerBar(props: PlayerBarProps) {
         setPlaying(false)
         setBuffering(false)
         clearStallTimer()
-        props.onPositionChange?.(audio.currentTime || 0)
+        if (recovery.pendingSeek === null && audio.currentTime > 0) {
+          props.onPositionChange?.(audio.currentTime)
+        }
         const wasUser = userInitiatedPauseRef.current
         userInitiatedPauseRef.current = false
-        if (!wasUser && userWantsPlaybackRef.current && !audio.ended) {
+        if (!wasUser && recovery.userWantsPlayback && !audio.ended) {
           if (import.meta.env.DEV) {
             console.debug('[PlayerBar] unexpected pause', { readyState: audio.readyState, networkState: audio.networkState, currentTime: audio.currentTime })
           }
-          if (audio.readyState < 3 && unexpectedPauseAttemptsRef.current < 2) {
-            unexpectedPauseAttemptsRef.current += 1
+          if (recovery.shouldRetryUnexpectedPause(audio.readyState)) {
             triggerStreamRecovery('unexpected-pause-low-readyState')
           }
         }
       }}
       onWaiting={() => {
         setBuffering(true)
-        if (userWantsPlaybackRef.current && stallTimerRef.current === null) {
+        if (recovery.userWantsPlayback && stallTimerRef.current === null) {
           stallTimerRef.current = window.setTimeout(() => {
             stallTimerRef.current = null
             triggerStreamRecovery('waiting-timeout-10s')
@@ -473,7 +540,7 @@ export function PlayerBar(props: PlayerBarProps) {
       }}
       onStalled={() => {
         setBuffering(true)
-        if (userWantsPlaybackRef.current && stallTimerRef.current === null) {
+        if (recovery.userWantsPlayback && stallTimerRef.current === null) {
           stallTimerRef.current = window.setTimeout(() => {
             stallTimerRef.current = null
             triggerStreamRecovery('stalled-timeout-10s')
@@ -481,13 +548,15 @@ export function PlayerBar(props: PlayerBarProps) {
         }
       }}
       onCanPlay={() => { setBuffering(false); clearStallTimer() }}
-      onPlaying={() => { setBuffering(false); clearStallTimer(); recoveryAttemptsRef.current = 0 }}
+      onPlaying={() => { setBuffering(false); clearStallTimer(); setRecovering(false); recovery.onPlaySuccess() }}
       onTimeUpdate={(event) => {
         const audio = event.currentTarget
         clearStallTimer()
         setCurrentTime(audio.currentTime)
         updateMediaPosition(audio)
-        props.onPositionChange?.(audio.currentTime)
+        if (recovery.pendingSeek === null) {
+          props.onPositionChange?.(audio.currentTime)
+        }
         if (
           props.song?.id &&
           audio.duration > 0 &&
@@ -500,9 +569,9 @@ export function PlayerBar(props: PlayerBarProps) {
       }}
       onLoadedMetadata={(event) => {
         const audio = event.currentTarget
-        if (pendingSeekRef.current !== null && Number.isFinite(audio.duration) && audio.duration > 0) {
-          audio.currentTime = Math.min(pendingSeekRef.current, audio.duration)
-          pendingSeekRef.current = null
+        if (recovery.pendingSeek !== null && Number.isFinite(audio.duration) && audio.duration > 0) {
+          audio.currentTime = Math.min(recovery.pendingSeek, audio.duration)
+          recovery.clearPendingSeek()
         }
         setDuration(audio.duration || 0)
         setCurrentTime(audio.currentTime || 0)
@@ -516,7 +585,7 @@ export function PlayerBar(props: PlayerBarProps) {
         const code = event.currentTarget.error?.code
         if (import.meta.env.DEV) console.debug('[PlayerBar] audio error', { code, error: event.currentTarget.error })
         if (code === MediaError.MEDIA_ERR_ABORTED) return
-        if (userWantsPlaybackRef.current && recoveryAttemptsRef.current < 4) {
+        if (recovery.userWantsPlayback && !recovery.exhausted) {
           triggerStreamRecovery('audio-error-' + String(code ?? 'unknown'))
           return
         }
@@ -536,7 +605,7 @@ export function PlayerBar(props: PlayerBarProps) {
           audio.currentTime = 0
           void attemptPlay(true)
         } else {
-          userWantsPlaybackRef.current = false
+          recovery.onNaturalEnded()
           props.onEnded()
         }
       }}
@@ -565,7 +634,7 @@ export function PlayerBar(props: PlayerBarProps) {
 
         <div className="hidden min-w-0 items-center justify-end gap-3 lg:flex">
           {(props.loading || buffering) && <span role="status" className="flex items-center gap-1.5 text-[10px] text-[#d9f6b5]"><RotateCw size={13} className="animate-spin" /> {props.loading ? 'Resolving' : 'Buffering'}</span>}
-          {reportedError && <button type="button" onClick={() => props.onRetry(true)} title={reportedError} className="flex max-w-44 items-center gap-1.5 truncate text-[10px] text-rose-200"><AlertCircle size={14} className="shrink-0" /> Retry stream</button>}
+          {reportedError && <button type="button" onClick={handleManualRetry} title={reportedError} className="flex max-w-44 items-center gap-1.5 truncate text-[10px] text-rose-200"><AlertCircle size={14} className="shrink-0" /> Retry stream</button>}
           <label className="sr-only" htmlFor="player-quality">Stream quality</label>
           <select id="player-quality" aria-label="Stream quality" value={props.quality} onChange={(event) => props.onQualityChange(event.currentTarget.value as Quality)} className="max-w-24 rounded-lg border border-white/10 bg-[#101612] px-2 py-1.5 text-[10px] text-[#bdc5bf] outline-none focus:border-[#b5ef68]/40"><option value="96kbps">96 kbps</option><option value="160kbps">160 kbps</option><option value="320kbps">320 kbps</option></select>
           <Volume2 size={15} className="text-[#7d8580]" />
@@ -573,7 +642,7 @@ export function PlayerBar(props: PlayerBarProps) {
           <button type="button" onClick={() => setExpanded(true)} aria-label="Show queue and full player" className="grid size-9 place-items-center rounded-lg text-[#8b948e] hover:bg-white/[0.05] hover:text-white"><ListMusic size={17} /></button>
         </div>
       </div>
-      {reportedError && <div className="border-t border-rose-300/10 px-4 py-1.5 text-center text-[10px] text-rose-200 lg:hidden" role="alert"><AlertCircle size={12} className="mr-1 inline" />{reportedError}<button type="button" onClick={() => props.onRetry(true)} className="ml-2 underline">Retry</button></div>}
+      {reportedError && <div className="border-t border-rose-300/10 px-4 py-1.5 text-center text-[10px] text-rose-200 lg:hidden" role="alert"><AlertCircle size={12} className="mr-1 inline" />{reportedError}<button type="button" onClick={handleManualRetry} className="ml-2 underline">Retry</button></div>}
     </footer>
 
     {expanded && <div ref={fullPlayerRef} className="fixed inset-0 z-50 overflow-y-auto bg-[#080a09] text-[#f3f4ef] animate-fade-in" role="dialog" aria-modal="true" aria-label="Full player">
@@ -591,7 +660,7 @@ export function PlayerBar(props: PlayerBarProps) {
             <div className="mt-5 flex min-h-8 items-center justify-center gap-2 text-center text-[11px]">
               {props.loading && <span role="status" className="inline-flex items-center gap-2 text-[#d9f6b5]"><RotateCw size={14} className="animate-spin" /> Resolving a fresh stream</span>}
               {!props.loading && buffering && <span role="status" className="inline-flex items-center gap-2 text-[#d9f6b5]"><RotateCw size={14} className="animate-spin" /> Buffering stream</span>}
-              {reportedError && <span role="alert" className="inline-flex items-center gap-2 text-rose-200"><AlertCircle size={14} />{reportedError}<button type="button" onClick={() => props.onRetry(true)} className="underline">Retry</button></span>}
+              {reportedError && <span role="alert" className="inline-flex items-center gap-2 text-rose-200"><AlertCircle size={14} />{reportedError}<button type="button" onClick={handleManualRetry} className="underline">Retry</button></span>}
               {!props.loading && !reportedError && !props.streamUrl && <span className="text-[#778079]">Choose an available track to play</span>}
             </div>
             <div className="mt-4 flex flex-wrap items-center justify-center gap-3">

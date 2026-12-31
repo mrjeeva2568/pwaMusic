@@ -19,10 +19,11 @@ import { registerSW } from 'virtual:pwa-register'
 import { DiscoverPage } from './components/DiscoverPage'
 import { LibraryPage, type LibrarySection } from './components/LibraryPage'
 import { PlayerBar, type RepeatMode } from './components/PlayerBar'
+import type { InitialSeekTarget } from './player/streamRecovery'
 import {
   appendQueueItem, canAdvance, canRetreat, planNext, planPrevious, remapIndexes, type TransportSnapshot, type TransportStep,
 } from './player/transport'
-import { getPlaybackUrl, getSongDetails, getSongSuggestions, type Quality, type SaavnSong } from './services/jiosaavn'
+import { getPlaybackUrl, getSongDetails, getSongSuggestions, prefetchSongDetails, type Quality, type SaavnSong } from './services/jiosaavn'
 import {
   appendToPlaylist, createPlaylist as createLocalPlaylist, DEFAULT_SETTINGS, deleteFavorite, deletePlaylist,
   loadLibrary, loadSettings, rememberSong, removeFromPlaylist as removeSongFromLocalPlaylist,
@@ -83,7 +84,7 @@ function App() {
   const [history, setHistory] = useState<number[]>([])
   const [shufflePlayed, setShufflePlayed] = useState<number[]>([])
   const [replayToken, setReplayToken] = useState(0)
-  const [initialPosition, setInitialPosition] = useState(0)
+  const [initialSeek, setInitialSeek] = useState<InitialSeekTarget | null>(null)
   const [statusNote, setStatusNote] = useState('')
   const [notice, setNotice] = useState('')
   const [isOffline, setIsOffline] = useState(() => (typeof navigator !== 'undefined' ? !navigator.onLine : false))
@@ -107,6 +108,7 @@ function App() {
   const sessionRestoredRef = useRef(false)
   const lastSessionSaveRef = useRef(0)
   const userIdRef = useRef<string | undefined>(undefined)
+  const prevSessionUserIdRef = useRef<string | null | undefined>(undefined)
   const activeResolution = useRef<{
     key: string
     id: number
@@ -211,6 +213,7 @@ function App() {
     setAuthError('')
     try {
       await clearPlaybackSession(user?.id)
+      resetPlayerState()
       await signOutUser()
       setPasswordRecovery(false)
     } catch (error) {
@@ -253,7 +256,13 @@ function App() {
   useEffect(() => {
     if (authLoading) return
     let active = true
+    const nextUserId = user?.id ?? null
+    const userChanged = prevSessionUserIdRef.current !== undefined && prevSessionUserIdRef.current !== nextUserId
+    prevSessionUserIdRef.current = nextUserId
     sessionRestoredRef.current = false
+    if (userChanged) {
+      resetPlayerState()
+    }
     void loadPlaybackSession(user?.id)
       .then((saved) => {
         if (!active) return
@@ -261,6 +270,7 @@ function App() {
           const idx = saved.currentIndex !== null && saved.currentIndex >= 0 && saved.currentIndex < saved.queue.length
             ? saved.currentIndex
             : 0
+          const restoredSong = saved.queue[idx]
           queueRef.current = saved.queue
           indexRef.current = idx
           shuffleRef.current = saved.shuffle
@@ -274,7 +284,7 @@ function App() {
           setRepeat(saved.repeat)
           setHistory(saved.history)
           setShufflePlayed(saved.shufflePlayed)
-          setInitialPosition(saved.position)
+          setInitialSeek(saved.position > 0 && restoredSong?.id ? { songId: restoredSong.id, position: saved.position } : null)
           void resolveTrack(saved.queue, idx, quality, false, false, false)
         }
       })
@@ -500,7 +510,7 @@ function App() {
     setShufflePlayed(nextPlayed)
   }
 
-  function stopPlayback() {
+  function resetPlayerState() {
     resolutionSequence.current += 1
     activeResolution.current?.controller.abort()
     activeResolution.current = null
@@ -508,20 +518,29 @@ function App() {
     indexRef.current = null
     currentSongRef.current = null
     streamUrlRef.current = ''
+    shuffleRef.current = false
+    repeatRef.current = 'off'
     historyRef.current = []
     shufflePlayedRef.current = []
+    playbackPositionRef.current = 0
     setQueue([])
     setCurrentIndex(null)
     setCurrentSong(null)
     setStreamUrl('')
     setStreamError('')
-    setInitialPosition(0)
-    playbackPositionRef.current = 0
-    void clearPlaybackSession(user?.id)
+    setPlayToken(0)
+    setInitialSeek(null)
     setStreamLoading(false)
     setStatusNote('')
+    setShuffle(false)
+    setRepeat('off')
     setHistory([])
     setShufflePlayed([])
+  }
+
+  function stopPlayback() {
+    resetPlayerState()
+    void clearPlaybackSession(user?.id)
   }
 
   function clearQueue() {
@@ -835,7 +854,7 @@ function App() {
         error={streamError}
         playToken={playToken}
         replayToken={replayToken}
-        initialPosition={initialPosition}
+        initialSeek={initialSeek}
         volume={volume}
         quality={quality}
         shuffle={shuffle}
@@ -844,7 +863,7 @@ function App() {
         canNext={canNext}
         queue={queue}
         currentIndex={currentIndex}
-        onRetry={(bypassCache) => { if (currentIndex !== null) void resolveTrack(queue, currentIndex, quality, false, Boolean(bypassCache)) }}
+        onRetry={(bypassCache) => { if (currentIndex !== null) void resolveTrack(queue, currentIndex, quality, false, Boolean(bypassCache), false) }}
         onPrevious={previousTrack}
         onNext={nextTrack}
         onEnded={() => void handleEnded()}
@@ -853,9 +872,10 @@ function App() {
         onClearQueue={clearQueue}
         onRemoveQueueItem={removeQueueItem}
         onStarted={() => void onStarted()}
+        onInitialSeekConsumed={() => setInitialSeek(null)}
         onPositionChange={(pos) => {
           playbackPositionRef.current = pos
-          saveQuickPosition(userIdRef.current, pos)
+          saveQuickPosition(userIdRef.current, pos, currentSongRef.current?.id ?? null)
           if (Date.now() - lastSessionSaveRef.current >= 5000) {
             void persistSessionNow()
           }
@@ -864,7 +884,7 @@ function App() {
           const step = planNext(readTransport())
           if (step.type === 'goto') {
             const nextSong = queueRef.current[step.index]
-            if (nextSong?.id) void getSongDetails(nextSong.id).catch(() => undefined)
+            if (nextSong?.id) void prefetchSongDetails(nextSong.id).catch(() => undefined)
           }
         }}
         onVolumeChange={(nextVolume) => { setVolume(nextVolume); void saveSetting('volume', nextVolume) }}

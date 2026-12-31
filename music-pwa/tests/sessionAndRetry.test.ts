@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { getSongDetails, JioSaavnError } from '../src/services/jiosaavn.ts'
+import { clearApiCaches, getSongDetails, JioSaavnError } from '../src/services/jiosaavn.ts'
 import {
   clearPlaybackSession,
   loadPlaybackSession,
@@ -77,7 +77,8 @@ test('stripStreamUrls removes downloadUrl from queued songs', () => {
   assert.equal(stripped[0].id, '1')
 })
 
-test('getSongDetails retries 502 and bypasses cache when bypassCache=true, and does not retry 404', async () => {
+test('getSongDetails retries 502, bypasses cache fallback when bypassCache=true, and does not retry 404', async () => {
+  clearApiCaches()
   const originalFetch = globalThis.fetch
   let calls = 0
   try {
@@ -99,15 +100,14 @@ test('getSongDetails retries 502 and bypasses cache when bypassCache=true, and d
     assert.equal(first.name, 'Recovered Song')
     assert.equal(calls, 2)
 
-    // Cached call should not hit fetch
-    const cached = await getSongDetails('abc')
-    assert.equal(cached.name, 'Recovered Song')
-    assert.equal(calls, 2)
-
-    // bypassCache=true must hit fetch again
-    const fresh = await getSongDetails('abc', undefined, true)
-    assert.equal(fresh.name, 'Recovered Song')
+    // Subsequent normal call must hit fetch again (no early cache return)
+    const second = await getSongDetails('abc')
+    assert.equal(second.name, 'Recovered Song')
     assert.equal(calls, 3)
+
+    // bypassCache=true must hit fetch and reject if it fails (no cache fallback)
+    globalThis.fetch = (async () => new Response('Server Error', { status: 500 })) as typeof fetch
+    await assert.rejects(() => getSongDetails('abc', undefined, true), JioSaavnError)
 
     // 404 must not retry
     let notFoundCalls = 0
@@ -122,5 +122,6 @@ test('getSongDetails retries 502 and bypasses cache when bypassCache=true, and d
     assert.equal(notFoundCalls, 1)
   } finally {
     globalThis.fetch = originalFetch
+    clearApiCaches()
   }
 })

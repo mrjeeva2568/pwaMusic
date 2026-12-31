@@ -105,10 +105,17 @@ export class JioSaavnError extends Error {
 const API_BASE = (import.meta.env?.VITE_JIOSAAVN_API_BASE_URL || '/api').replace(/\/+$/, '')
 const REQUEST_TIMEOUT_MS = 18_000
 const MAX_RETRY_WINDOW_MS = 90_000
+const PREFETCH_TTL_MS = 2 * 60 * 1_000
 const RETRYABLE_STATUS = new Set([429, 502, 503, 504])
 const responseCache = new Map<string, unknown>()
+const prefetchCache = new Map<string, { data: SaavnSong; expiresAt: number }>()
 type WakingListener = (waking: boolean) => void
 const wakingListeners = new Set<WakingListener>()
+
+export function clearApiCaches() {
+  responseCache.clear()
+  prefetchCache.clear()
+}
 
 export function subscribeServerWaking(listener: WakingListener): () => void {
   wakingListeners.add(listener)
@@ -146,10 +153,12 @@ function waitBeforeRetry(delay: number, signal?: AbortSignal) {
   })
 }
 
-async function request<T>(path: string, signal?: AbortSignal, bypassCache = false): Promise<T> {
-  if (!bypassCache && responseCache.has(path)) {
-    return responseCache.get(path) as T
-  }
+async function request<T>(
+  path: string,
+  signal?: AbortSignal,
+  bypassCache = false,
+  maxRetryWindowMs = MAX_RETRY_WINDOW_MS,
+): Promise<T> {
   const startedAt = Date.now()
   let delayMs = 1_500
   let attempt = 0
@@ -168,7 +177,7 @@ async function request<T>(path: string, signal?: AbortSignal, bypassCache = fals
       } catch (error) {
         if (signal?.aborted) throw signal.reason ?? new DOMException('The request was cancelled.', 'AbortError')
         const elapsed = Date.now() - startedAt
-        if (elapsed + delayMs < MAX_RETRY_WINDOW_MS) {
+        if (elapsed + delayMs < maxRetryWindowMs) {
           notifyWaking(true)
           await waitBeforeRetry(delayMs, signal)
           delayMs = Math.min(20_000, delayMs * 2)
@@ -183,7 +192,7 @@ async function request<T>(path: string, signal?: AbortSignal, bypassCache = fals
 
       if (!response.ok && RETRYABLE_STATUS.has(response.status)) {
         const elapsed = Date.now() - startedAt
-        if (elapsed + delayMs < MAX_RETRY_WINDOW_MS) {
+        if (elapsed + delayMs < maxRetryWindowMs) {
           notifyWaking(true)
           await response.body?.cancel().catch(() => undefined)
           await waitBeforeRetry(delayMs, signal)
@@ -193,35 +202,41 @@ async function request<T>(path: string, signal?: AbortSignal, bypassCache = fals
         }
       }
 
-    let payload: ApiEnvelope<T> | undefined
-    try {
-      payload = (await response.json()) as ApiEnvelope<T>
-    } catch {
-      if (!response.ok) {
+      let payload: ApiEnvelope<T> | undefined
+      try {
+        payload = (await response.json()) as ApiEnvelope<T>
+      } catch {
+        if (!response.ok) {
+          if (!bypassCache && response.status >= 500 && responseCache.has(path)) {
+            return responseCache.get(path) as T
+          }
+          const message = response.status === 429
+            ? 'The JioSaavn API is rate limiting requests. Wait a moment and try again.'
+            : response.status >= 500
+              ? 'The JioSaavn API is temporarily unavailable (' + response.status + ').'
+              : 'The JioSaavn API request failed (' + response.status + ').'
+          throw new JioSaavnError(message, response.status)
+        }
+        throw new JioSaavnError('The JioSaavn API returned an unreadable response (' + response.status + ').', response.status)
+      }
+
+      if (!response.ok || payload?.success === false) {
+        if (!bypassCache && response.status >= 500 && responseCache.has(path)) {
+          return responseCache.get(path) as T
+        }
         const message = response.status === 429
           ? 'The JioSaavn API is rate limiting requests. Wait a moment and try again.'
           : response.status >= 500
             ? 'The JioSaavn API is temporarily unavailable (' + response.status + ').'
-            : 'The JioSaavn API request failed (' + response.status + ').'
+            : payload?.message || 'The JioSaavn API request failed (' + response.status + ').'
         throw new JioSaavnError(message, response.status)
       }
-      throw new JioSaavnError('The JioSaavn API returned an unreadable response (' + response.status + ').', response.status)
-    }
 
-    if (!response.ok || payload?.success === false) {
-      const message = response.status === 429
-        ? 'The JioSaavn API is rate limiting requests. Wait a moment and try again.'
-        : response.status >= 500
-          ? 'The JioSaavn API is temporarily unavailable (' + response.status + ').'
-          : payload?.message || 'The JioSaavn API request failed (' + response.status + ').'
-      throw new JioSaavnError(message, response.status)
-    }
-
-    if (!payload || !('data' in payload)) {
-      throw new JioSaavnError('The JioSaavn API response did not contain data.', response.status)
-    }
-    responseCache.set(path, payload.data)
-    return payload.data
+      if (!payload || !('data' in payload)) {
+        throw new JioSaavnError('The JioSaavn API response did not contain data.', response.status)
+      }
+      responseCache.set(path, payload.data)
+      return payload.data
     }
   } finally {
     if (attempt > 0) notifyWaking(false)
@@ -275,10 +290,43 @@ async function searchCategory<T>(category: SearchCategory, query: string, page: 
   return result.results
 }
 
-export async function getSongDetails(id: string, signal?: AbortSignal, bypassCache = false): Promise<SaavnSong> {
-  const songs = await request<SaavnSong[]>('/songs/' + encodeURIComponent(id), signal, bypassCache)
+export async function getSongDetails(
+  id: string,
+  signal?: AbortSignal,
+  bypassCache = false,
+  maxRetryWindowMs?: number,
+): Promise<SaavnSong> {
+  if (!bypassCache) {
+    const prefetched = prefetchCache.get(id)
+    if (prefetched) {
+      prefetchCache.delete(id)
+      if (prefetched.expiresAt > Date.now()) {
+        return prefetched.data
+      }
+    }
+  }
+  const songs = await request<SaavnSong[]>(
+    '/songs/' + encodeURIComponent(id),
+    signal,
+    bypassCache,
+    maxRetryWindowMs,
+  )
   if (!songs[0]) throw new JioSaavnError('Song details are unavailable for this track.')
   return songs[0]
+}
+
+export async function prefetchSongDetails(
+  id: string,
+  signal?: AbortSignal,
+  ttlMs = PREFETCH_TTL_MS,
+): Promise<void> {
+  if (!id) return
+  const existing = prefetchCache.get(id)
+  if (existing && existing.expiresAt > Date.now()) return
+  const songs = await request<SaavnSong[]>('/songs/' + encodeURIComponent(id), signal, true, 10_000)
+  if (songs[0]) {
+    prefetchCache.set(id, { data: songs[0], expiresAt: Date.now() + ttlMs })
+  }
 }
 
 export async function getSongSuggestions(id: string, limit = 10, signal?: AbortSignal): Promise<SaavnSong[]> {
