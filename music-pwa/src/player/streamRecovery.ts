@@ -45,6 +45,8 @@ export class StreamRecoveryController {
   awaitingRecovery = false
   exhausted = false
   notAllowed = false
+  pendingVisibleResume = false
+  visibleResumeUsed = false
   private consumedInitialKey: string | null = null
 
   syncStream(input: StreamSyncInput): StreamSyncResult {
@@ -82,6 +84,8 @@ export class StreamRecoveryController {
         this.notAllowed = false
         this.pendingSeek = null
         this.userWantsPlayback = playToken > 0
+        this.pendingVisibleResume = false
+        this.visibleResumeUsed = false
       }
       return {
         action: 'preserve_pending',
@@ -102,6 +106,8 @@ export class StreamRecoveryController {
       this.awaitingRecovery = false
       this.exhausted = false
       this.notAllowed = false
+      this.pendingVisibleResume = false
+      this.visibleResumeUsed = false
       this.pendingSeek = null
 
       if (initialSeek && initialSeek.songId === songId && initialSeek.position > 0) {
@@ -149,11 +155,13 @@ export class StreamRecoveryController {
   onUserPlay() {
     this.notAllowed = false
     this.userWantsPlayback = true
+    this.pendingVisibleResume = false
   }
 
   onUserPause() {
     this.userWantsPlayback = false
     this.awaitingRecovery = false
+    this.pendingVisibleResume = false
   }
 
   onManualRetry() {
@@ -162,12 +170,14 @@ export class StreamRecoveryController {
     this.exhausted = false
     this.notAllowed = false
     this.awaitingRecovery = true
+    this.pendingVisibleResume = false
     this.userWantsPlayback = true
   }
 
   onNaturalEnded() {
     this.userWantsPlayback = false
     this.awaitingRecovery = false
+    this.pendingVisibleResume = false
     this.pendingSeek = null
   }
 
@@ -177,13 +187,16 @@ export class StreamRecoveryController {
     this.awaitingRecovery = false
     this.exhausted = false
     this.notAllowed = false
+    this.pendingVisibleResume = false
+    this.visibleResumeUsed = false
   }
 
-  onPlayRejected(isNotAllowedError: boolean) {
-    if (isNotAllowedError) {
+  onPlayRejected(isNotAllowedError: boolean, stayPausedOnAnyReject = false) {
+    if (isNotAllowedError || stayPausedOnAnyReject) {
       this.userWantsPlayback = false
       this.awaitingRecovery = false
-      this.notAllowed = true
+      this.pendingVisibleResume = false
+      if (isNotAllowedError) this.notAllowed = true
     }
   }
 
@@ -221,6 +234,35 @@ export class StreamRecoveryController {
     return this.userWantsPlayback && Boolean(this.lastSongId) && !this.notAllowed && this.awaitingRecovery && !this.exhausted
   }
 
+  onOnline(): boolean {
+    if (!this.userWantsPlayback || !this.lastSongId || this.notAllowed) return false
+    if (this.exhausted) {
+      this.recoveryAttempts = 0
+      this.exhausted = false
+      this.awaitingRecovery = true
+      return true
+    }
+    return this.awaitingRecovery
+  }
+
+  onBufferedUnexpectedPause(isHidden: boolean): boolean {
+    if (!this.userWantsPlayback || this.notAllowed || this.visibleResumeUsed || !isHidden) {
+      return false
+    }
+    this.pendingVisibleResume = true
+    return true
+  }
+
+  consumeVisibleResume(): boolean {
+    if (!this.pendingVisibleResume || !this.userWantsPlayback || this.notAllowed || this.visibleResumeUsed) {
+      this.pendingVisibleResume = false
+      return false
+    }
+    this.pendingVisibleResume = false
+    this.visibleResumeUsed = true
+    return true
+  }
+
   shouldRetryUnexpectedPause(readyState: number): boolean {
     if (!this.userWantsPlayback || this.notAllowed) return false
     if (readyState < 3 && this.unexpectedPauseAttempts < MAX_UNEXPECTED_PAUSE_RETRIES) {
@@ -245,5 +287,7 @@ export class StreamRecoveryController {
     this.awaitingRecovery = false
     this.exhausted = false
     this.notAllowed = false
+    this.pendingVisibleResume = false
+    this.visibleResumeUsed = false
   }
 }

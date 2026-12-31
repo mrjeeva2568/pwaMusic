@@ -95,12 +95,54 @@ test('resolve errors retry with capped backoff, resume on online, and show Retry
   assert.equal(c.shouldShowResolveError('Network down', false), true)
   assert.equal(c.shouldResumeOnOnline(), false)
 
+  // "online" event resets exhausted recovery and retries automatically if user wants playback
+  assert.equal(c.onOnline(), true)
+  assert.equal(c.recoveryAttempts, 0)
+  assert.equal(c.exhausted, false)
+  assert.equal(c.awaitingRecovery, true)
+
+  // "online" must NOT retry after user pauses
+  c.onUserPause()
+  assert.equal(c.onOnline(), false)
+
+  // Restore intent for manual Retry check
+  c.onUserPlay()
+  c.exhausted = true
   // Manual Retry resets count, keeps intent true and position 12s
   c.onManualRetry()
   assert.equal(c.recoveryAttempts, 0)
   assert.equal(c.exhausted, false)
   assert.equal(c.pendingSeek, 12)
   assert.equal(c.userWantsPlayback, true)
+})
+
+test('buffered unexpected pause retries once only when tab becomes visible, never after user pause, and stays paused on reject', () => {
+  const c = new StreamRecoveryController()
+  c.syncStream({ songId: 'song-1', streamUrl: 'https://cdn/1.mp4', playToken: 1, initialSeek: null, audioCurrentTime: 0 })
+
+  // Visible buffered pause does NOT arm visible resume
+  assert.equal(c.onBufferedUnexpectedPause(false), false)
+  assert.equal(c.consumeVisibleResume(), false)
+
+  // Hidden buffered unexpected pause arms one visible resume
+  assert.equal(c.onBufferedUnexpectedPause(true), true)
+  assert.equal(c.consumeVisibleResume(), true)
+  // Second visibility event must NOT retry again
+  assert.equal(c.consumeVisibleResume(), false)
+  // Cannot arm again until playback succeeds
+  assert.equal(c.onBufferedUnexpectedPause(true), false)
+
+  // If play() is rejected on that visible resume (even non-NotAllowedError), stay paused
+  c.onPlayRejected(false, true)
+  assert.equal(c.userWantsPlayback, false)
+  assert.equal(c.pendingVisibleResume, false)
+
+  // After user/lock-screen pause, visible resume must never trigger
+  c.onUserPlay()
+  c.onPlaySuccess()
+  assert.equal(c.onBufferedUnexpectedPause(true), true)
+  c.onUserPause()
+  assert.equal(c.consumeVisibleResume(), false)
 })
 
 test('NotAllowedError stops retries immediately and surfaces error; unexpected pause respects external pauses', () => {

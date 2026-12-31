@@ -131,7 +131,7 @@ export function PlayerBar(props: PlayerBarProps) {
 
   const userInitiatedPauseRef = useRef(false)
 
-  const attemptPlay = useCallback(async (force = false) => {
+  const attemptPlay = useCallback(async (force = false, stayPausedOnAnyReject = false) => {
     const audio = audioRef.current
     if (!audio || (!audio.paused && !force) || playAttemptRef.current) return
     const sequence = playAttemptSequence.current
@@ -142,7 +142,7 @@ export function PlayerBar(props: PlayerBarProps) {
       if (import.meta.env.DEV) console.debug('[PlayerBar] audio.play sync error:', reason)
       if (sequence === playAttemptSequence.current) {
         const notAllowed = reason instanceof DOMException && reason.name === 'NotAllowedError'
-        recovery.onPlayRejected(notAllowed)
+        recovery.onPlayRejected(notAllowed, stayPausedOnAnyReject)
         setRecovering(false)
         setLocalError(notAllowed
           ? 'Tap Play to allow playback in this browser.'
@@ -162,7 +162,7 @@ export function PlayerBar(props: PlayerBarProps) {
       if (sequence !== playAttemptSequence.current || (reason instanceof DOMException && reason.name === 'AbortError')) return
       if (import.meta.env.DEV) console.debug('[PlayerBar] audio.play rejected:', reason)
       const notAllowed = reason instanceof DOMException && reason.name === 'NotAllowedError'
-      recovery.onPlayRejected(notAllowed)
+      recovery.onPlayRejected(notAllowed, stayPausedOnAnyReject)
       setRecovering(false)
       setLocalError(notAllowed
         ? 'The stream is ready. Tap Play to allow playback in this browser.'
@@ -225,23 +225,33 @@ export function PlayerBar(props: PlayerBarProps) {
   }, [props.error, props.loading, props.song?.id, recovery, triggerStreamRecovery])
 
   useEffect(() => {
+    const handleOnline = () => {
+      if (!props.loading && audioRef.current?.paused && recovery.onOnline()) {
+        triggerStreamRecovery('online-resume', true)
+      }
+    }
     const resumePending = () => {
       if (recovery.shouldResumeOnOnline() && !props.loading && audioRef.current?.paused) {
-        triggerStreamRecovery('online-or-visibility-resume', true)
+        triggerStreamRecovery('visibility-resume', true)
       }
     }
     const onVisible = () => {
-      if (document.visibilityState === 'visible') resumePending()
+      if (document.visibilityState !== 'visible') return
+      if (audioRef.current?.paused && recovery.consumeVisibleResume()) {
+        void attemptPlay(false, true)
+        return
+      }
+      resumePending()
     }
-    window.addEventListener('online', resumePending)
+    window.addEventListener('online', handleOnline)
     window.addEventListener('focus', resumePending)
     document.addEventListener('visibilitychange', onVisible)
     return () => {
-      window.removeEventListener('online', resumePending)
+      window.removeEventListener('online', handleOnline)
       window.removeEventListener('focus', resumePending)
       document.removeEventListener('visibilitychange', onVisible)
     }
-  }, [props.loading, recovery, triggerStreamRecovery])
+  }, [attemptPlay, props.loading, recovery, triggerStreamRecovery])
 
   useEffect(() => {
     const audio = audioRef.current
@@ -285,8 +295,16 @@ export function PlayerBar(props: PlayerBarProps) {
         setRecovering(false)
         setLocalError('')
         prefetchedForSongRef.current = null
-        setCurrentTime(0)
-        setDuration(0)
+        const restoredPos =
+          props.initialSeek && props.song?.id === props.initialSeek.songId && props.initialSeek.position > 0
+            ? props.initialSeek.position
+            : 0
+        setCurrentTime(restoredPos)
+        setDuration(
+          restoredPos > 0
+            ? (props.song?.duration && props.song.duration > 0 ? Math.max(props.song.duration, restoredPos) : restoredPos)
+            : 0,
+        )
       }
       return
     }
@@ -298,15 +316,20 @@ export function PlayerBar(props: PlayerBarProps) {
     }
     if (result.isNewSong) {
       prefetchedForSongRef.current = null
-      setCurrentTime(result.seekTo ?? 0)
-      setDuration(0)
+      const seekPos = result.seekTo ?? 0
+      setCurrentTime(seekPos)
+      setDuration(
+        seekPos > 0
+          ? (props.song?.duration && props.song.duration > 0 ? Math.max(props.song.duration, seekPos) : seekPos)
+          : 0,
+      )
     }
     startedStreamRef.current = ''
     setLocalError('')
     audio.pause()
     audio.load()
     if (result.shouldPlay) void attemptPlay()
-  }, [attemptPlay, clearRecoveryTimer, clearStallTimer, props.initialSeek, props.streamUrl, props.playToken, props.song?.id, recovery])
+  }, [attemptPlay, clearRecoveryTimer, clearStallTimer, props.initialSeek, props.streamUrl, props.playToken, props.song?.duration, props.song?.id, recovery])
 
   useEffect(() => {
     const audio = audioRef.current
@@ -522,10 +545,25 @@ export function PlayerBar(props: PlayerBarProps) {
         userInitiatedPauseRef.current = false
         if (!wasUser && recovery.userWantsPlayback && !audio.ended) {
           if (import.meta.env.DEV) {
-            console.debug('[PlayerBar] unexpected pause', { readyState: audio.readyState, networkState: audio.networkState, currentTime: audio.currentTime })
+            console.debug('[PlayerBar] unexpected pause', {
+              readyState: audio.readyState,
+              networkState: audio.networkState,
+              visibilityState: document.visibilityState,
+              currentTime: audio.currentTime,
+              error: audio.error,
+            })
           }
           if (recovery.shouldRetryUnexpectedPause(audio.readyState)) {
             triggerStreamRecovery('unexpected-pause-low-readyState')
+          } else if (audio.readyState >= 3) {
+            const armed = recovery.onBufferedUnexpectedPause(document.visibilityState === 'hidden')
+            if (import.meta.env.DEV) {
+              console.debug('[PlayerBar] buffered unexpected pause', {
+                armedVisibleResume: armed,
+                visibilityState: document.visibilityState,
+                readyState: audio.readyState,
+              })
+            }
           }
         }
       }}
