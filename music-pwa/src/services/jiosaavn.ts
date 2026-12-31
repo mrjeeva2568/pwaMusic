@@ -146,7 +146,7 @@ function waitBeforeRetry(delay: number, signal?: AbortSignal) {
   })
 }
 
-async function request<T>(path: string, signal?: AbortSignal): Promise<T> {
+async function request<T>(path: string, signal?: AbortSignal, bypassCache = false): Promise<T> {
   const startedAt = Date.now()
   let delayMs = 1_500
   let attempt = 0
@@ -172,7 +172,7 @@ async function request<T>(path: string, signal?: AbortSignal): Promise<T> {
           attempt += 1
           continue
         }
-        if (responseCache.has(path)) return responseCache.get(path) as T
+        if (!bypassCache && responseCache.has(path)) return responseCache.get(path) as T
         const isTimeout = error instanceof DOMException && error.name === 'TimeoutError'
         if (isTimeout) throw new JioSaavnError('The JioSaavn API timed out. Check your connection and try again.')
         throw new JioSaavnError('The JioSaavn API could not be reached after retries. Check the API server and your connection.')
