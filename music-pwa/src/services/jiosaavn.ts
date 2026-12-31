@@ -133,12 +133,12 @@ function waitBeforeRetry(delay: number, signal?: AbortSignal) {
       reject(signal.reason ?? new DOMException('The request was cancelled.', 'AbortError'))
       return
     }
-    const timer = window.setTimeout(() => {
+    const timer = globalThis.setTimeout(() => {
       signal?.removeEventListener('abort', cancel)
       resolve()
     }, delay)
     function cancel() {
-      window.clearTimeout(timer)
+      globalThis.clearTimeout(timer)
       signal?.removeEventListener('abort', cancel)
       reject(signal?.reason ?? new DOMException('The request was cancelled.', 'AbortError'))
     }
@@ -147,6 +147,9 @@ function waitBeforeRetry(delay: number, signal?: AbortSignal) {
 }
 
 async function request<T>(path: string, signal?: AbortSignal, bypassCache = false): Promise<T> {
+  if (!bypassCache && responseCache.has(path)) {
+    return responseCache.get(path) as T
+  }
   const startedAt = Date.now()
   let delayMs = 1_500
   let attempt = 0
@@ -272,8 +275,8 @@ async function searchCategory<T>(category: SearchCategory, query: string, page: 
   return result.results
 }
 
-export async function getSongDetails(id: string, signal?: AbortSignal): Promise<SaavnSong> {
-  const songs = await request<SaavnSong[]>('/songs/' + encodeURIComponent(id), signal)
+export async function getSongDetails(id: string, signal?: AbortSignal, bypassCache = false): Promise<SaavnSong> {
+  const songs = await request<SaavnSong[]>('/songs/' + encodeURIComponent(id), signal, bypassCache)
   if (!songs[0]) throw new JioSaavnError('Song details are unavailable for this track.')
   return songs[0]
 }

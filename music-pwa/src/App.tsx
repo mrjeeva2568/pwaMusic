@@ -30,6 +30,9 @@ import {
   saveFavorite, saveSetting, toLibrarySong,
   type AppSettings, type LibrarySong, type RecentSong, type UserPlaylist,
 } from './storage/library'
+import {
+  clearPlaybackSession, loadPlaybackSession, savePlaybackSession, saveQuickPosition,
+} from './storage/sessionStore'
 
 type Section = 'home' | 'search' | LibrarySection | 'settings'
 
@@ -80,6 +83,7 @@ function App() {
   const [history, setHistory] = useState<number[]>([])
   const [shufflePlayed, setShufflePlayed] = useState<number[]>([])
   const [replayToken, setReplayToken] = useState(0)
+  const [initialPosition, setInitialPosition] = useState(0)
   const [statusNote, setStatusNote] = useState('')
   const [notice, setNotice] = useState('')
   const [isOffline, setIsOffline] = useState(() => (typeof navigator !== 'undefined' ? !navigator.onLine : false))
@@ -99,6 +103,10 @@ function App() {
   const shufflePlayedRef = useRef<number[]>([])
   const streamUrlRef = useRef('')
   const currentSongRef = useRef<SaavnSong | null>(null)
+  const playbackPositionRef = useRef(0)
+  const sessionRestoredRef = useRef(false)
+  const lastSessionSaveRef = useRef(0)
+  const userIdRef = useRef<string | undefined>(undefined)
   const activeResolution = useRef<{
     key: string
     id: number
@@ -129,6 +137,15 @@ function App() {
   }, [])
 
   useEffect(() => {
+    const updateSW = registerSW({
+      onNeedRefresh() {
+        setUpdateReady(true)
+      },
+    })
+    updateSwRef.current = updateSW
+  }, [])
+
+  useEffect(() => {
     function handleOnline() {
       setIsOffline(false)
       if (user?.id) {
@@ -141,12 +158,6 @@ function App() {
     function handleOffline() { setIsOffline(true) }
     window.addEventListener('online', handleOnline)
     window.addEventListener('offline', handleOffline)
-    const updateSW = registerSW({
-      onNeedRefresh() {
-        setUpdateReady(true)
-      },
-    })
-    updateSwRef.current = updateSW
     return () => {
       window.removeEventListener('online', handleOnline)
       window.removeEventListener('offline', handleOffline)
@@ -199,6 +210,7 @@ function App() {
     setAuthBusy(true)
     setAuthError('')
     try {
+      await clearPlaybackSession(user?.id)
       await signOutUser()
       setPasswordRecovery(false)
     } catch (error) {
@@ -222,6 +234,75 @@ function App() {
   shufflePlayedRef.current = shufflePlayed
   streamUrlRef.current = streamUrl
   currentSongRef.current = currentSong
+  userIdRef.current = user?.id
+
+  async function persistSessionNow() {
+    if (!sessionRestoredRef.current || queueRef.current.length === 0) return
+    lastSessionSaveRef.current = Date.now()
+    await savePlaybackSession(userIdRef.current, {
+      queue: queueRef.current,
+      currentIndex: indexRef.current,
+      position: playbackPositionRef.current,
+      shuffle: shuffleRef.current,
+      repeat: repeatRef.current,
+      history: historyRef.current,
+      shufflePlayed: shufflePlayedRef.current,
+    }).catch(() => undefined)
+  }
+
+  useEffect(() => {
+    if (authLoading) return
+    let active = true
+    sessionRestoredRef.current = false
+    void loadPlaybackSession(user?.id)
+      .then((saved) => {
+        if (!active) return
+        if (saved && saved.queue.length > 0) {
+          const idx = saved.currentIndex !== null && saved.currentIndex >= 0 && saved.currentIndex < saved.queue.length
+            ? saved.currentIndex
+            : 0
+          queueRef.current = saved.queue
+          indexRef.current = idx
+          shuffleRef.current = saved.shuffle
+          repeatRef.current = saved.repeat
+          historyRef.current = saved.history
+          shufflePlayedRef.current = saved.shufflePlayed
+          playbackPositionRef.current = saved.position
+          setQueue(saved.queue)
+          setCurrentIndex(idx)
+          setShuffle(saved.shuffle)
+          setRepeat(saved.repeat)
+          setHistory(saved.history)
+          setShufflePlayed(saved.shufflePlayed)
+          setInitialPosition(saved.position)
+          void resolveTrack(saved.queue, idx, quality, false, false, false)
+        }
+      })
+      .finally(() => {
+        if (active) sessionRestoredRef.current = true
+      })
+    return () => { active = false }
+    // Restore only when auth state settles or user switches
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authLoading, user?.id])
+
+  useEffect(() => {
+    if (!sessionRestoredRef.current || queue.length === 0) return
+    void persistSessionNow()
+  }, [queue, currentIndex, shuffle, repeat, history, shufflePlayed])
+
+  useEffect(() => {
+    const saveOnHide = () => {
+      if (document.visibilityState === 'hidden') void persistSessionNow()
+    }
+    const saveOnPageHide = () => { void persistSessionNow() }
+    document.addEventListener('visibilitychange', saveOnHide)
+    window.addEventListener('pagehide', saveOnPageHide)
+    return () => {
+      document.removeEventListener('visibilitychange', saveOnHide)
+      window.removeEventListener('pagehide', saveOnPageHide)
+    }
+  }, [])
 
   function cleanQueue(songs: SaavnSong[]) {
     return songs.flatMap((song) => {
@@ -264,10 +345,17 @@ function App() {
     }
   }
 
-  function resolveTrack(songs: SaavnSong[], index: number, preferredQuality: Quality = quality, preserveStream = false): Promise<void> {
+  function resolveTrack(
+    songs: SaavnSong[],
+    index: number,
+    preferredQuality: Quality = quality,
+    preserveStream = false,
+    bypassCache = false,
+    autoPlay = true,
+  ): Promise<void> {
     const song = songs[index]
     if (!song?.id || !Number.isInteger(index) || index < 0 || index >= songs.length) return Promise.resolve()
-    const requestKey = song.id + ':' + preferredQuality
+    const requestKey = song.id + ':' + preferredQuality + ':' + (bypassCache ? 'fresh' : 'cached')
     if (activeResolution.current?.key === requestKey) return activeResolution.current.promise
 
     activeResolution.current?.controller.abort()
@@ -284,7 +372,7 @@ function App() {
     setStreamLoading(true)
     const promise = (async () => {
       try {
-        const details = await getSongDetails(song.id, controller.signal)
+        const details = await getSongDetails(song.id, controller.signal, bypassCache)
         if (requestId !== resolutionSequence.current) return
         const stream = getPlaybackUrl(details, preferredQuality)
         if (!stream?.url) throw new Error('JioSaavn did not provide a playable stream for this track.')
@@ -293,7 +381,7 @@ function App() {
         setCurrentSong(details)
         if (keepCurrentStream && stream.url === streamUrlRef.current) return
         setStreamUrl(stream.url)
-        setPlayToken((value) => value + 1)
+        if (autoPlay) setPlayToken((value) => value + 1)
       } catch (error) {
         if (controller.signal.aborted || requestId !== resolutionSequence.current) return
         setStreamError(error instanceof Error ? error.message : 'This track is unavailable to play right now.')
@@ -334,24 +422,33 @@ function App() {
   }
 
   async function handleEnded() {
-    const step = planNext(readTransport())
+    const snap = readTransport()
+    const atLinearEnd =
+      snap.repeat === 'off' &&
+      !snap.shuffle &&
+      snap.currentIndex !== null &&
+      snap.currentIndex === snap.queueLength - 1
+
+    if (atLinearEnd && autoplay && currentSongRef.current?.id) {
+      try {
+        const suggestions = await getSongSuggestions(currentSongRef.current.id, 10)
+        const items = cleanQueue(suggestions)
+        if (items.length > 0) {
+          const nextQueue = [...queueRef.current, ...items]
+          const nextIndex = queueRef.current.length
+          queueRef.current = nextQueue
+          setQueue(nextQueue)
+          void resolveTrack(nextQueue, nextIndex)
+          return
+        }
+      } catch {
+        // Autoplay is best-effort; fall back to wrap-around if suggestions fail.
+      }
+    }
+
+    const step = planNext(snap)
     if (step.type !== 'none') {
       applyStep(step)
-      return
-    }
-    if (!autoplay || !currentSongRef.current?.id) return
-    try {
-      const suggestions = await getSongSuggestions(currentSongRef.current.id, 10)
-      const items = cleanQueue(suggestions)
-      if (items.length > 0) {
-        const nextQueue = [...queueRef.current, ...items]
-        const nextIndex = queueRef.current.length
-        queueRef.current = nextQueue
-        setQueue(nextQueue)
-        void resolveTrack(nextQueue, nextIndex)
-      }
-    } catch {
-      // Autoplay is best-effort; do not interrupt if suggestions fail.
     }
   }
 
@@ -418,6 +515,9 @@ function App() {
     setCurrentSong(null)
     setStreamUrl('')
     setStreamError('')
+    setInitialPosition(0)
+    playbackPositionRef.current = 0
+    void clearPlaybackSession(user?.id)
     setStreamLoading(false)
     setStatusNote('')
     setHistory([])
@@ -660,7 +760,7 @@ function App() {
             <div role="status" className="mb-5 flex flex-wrap items-center gap-3 rounded-xl border border-[#b5ef68]/25 bg-[#b5ef68]/[0.08] px-4 py-3 text-xs text-[#d9f6b5]">
               <RefreshCw size={15} className="shrink-0" />
               <span className="flex-1">A new version of Raaga is available.</span>
-              <button type="button" onClick={() => void updateSwRef.current?.(true)} className="rounded-lg bg-[#b5ef68] px-3 py-1.5 font-semibold text-[#17220e] hover:bg-[#caf58f]">Reload</button>
+              <button type="button" onClick={() => { void persistSessionNow().finally(() => void updateSwRef.current?.(true)) }} className="rounded-lg bg-[#b5ef68] px-3 py-1.5 font-semibold text-[#17220e] hover:bg-[#caf58f]">Reload</button>
             </div>
           )}
           {(section === 'home' || section === 'search') && (
@@ -735,6 +835,7 @@ function App() {
         error={streamError}
         playToken={playToken}
         replayToken={replayToken}
+        initialPosition={initialPosition}
         volume={volume}
         quality={quality}
         shuffle={shuffle}
@@ -743,7 +844,7 @@ function App() {
         canNext={canNext}
         queue={queue}
         currentIndex={currentIndex}
-        onRetry={() => { if (currentIndex !== null) void resolveTrack(queue, currentIndex) }}
+        onRetry={(bypassCache) => { if (currentIndex !== null) void resolveTrack(queue, currentIndex, quality, false, Boolean(bypassCache)) }}
         onPrevious={previousTrack}
         onNext={nextTrack}
         onEnded={() => void handleEnded()}
@@ -752,6 +853,20 @@ function App() {
         onClearQueue={clearQueue}
         onRemoveQueueItem={removeQueueItem}
         onStarted={() => void onStarted()}
+        onPositionChange={(pos) => {
+          playbackPositionRef.current = pos
+          saveQuickPosition(userIdRef.current, pos)
+          if (Date.now() - lastSessionSaveRef.current >= 5000) {
+            void persistSessionNow()
+          }
+        }}
+        onPrefetchNext={() => {
+          const step = planNext(readTransport())
+          if (step.type === 'goto') {
+            const nextSong = queueRef.current[step.index]
+            if (nextSong?.id) void getSongDetails(nextSong.id).catch(() => undefined)
+          }
+        }}
         onVolumeChange={(nextVolume) => { setVolume(nextVolume); void saveSetting('volume', nextVolume) }}
         onQualityChange={changeQuality}
         onShuffleToggle={() => setShuffle((value) => !value)}

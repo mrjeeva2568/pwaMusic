@@ -54,6 +54,10 @@ const dbPromise = openDB<RaagaDatabase>('raaga-app-data', 1, {
   },
 })
 
+export function getDb() {
+  return dbPromise
+}
+
 export const DEFAULT_SETTINGS: AppSettings = {
   language: 'All languages',
   preferredQuality: '160kbps',
